@@ -1,0 +1,215 @@
+esphome:
+  name: weather-base
+  friendly_name: Weather Base
+  includes:
+    - weather.h
+
+esp8266:
+  board: d1_mini
+  enable_scanf_float: true
+
+web_server:
+  port: 80
+  version: 1
+  auth:
+    username: !secret web_server_username
+    password: !secret web_server_password
+
+logger:
+
+api:
+  encryption:
+    key: !secret base_api_key
+ota:
+  - platform: esphome
+    password: !secret base_ota_key
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  min_auth_mode: WPA2
+
+number:
+  - platform: template
+    name: hygro_volume
+    id: hygro_volume
+    min_value: 0.01
+    max_value: 0.5
+    step: 0.001
+    unit_of_measurement: "l"
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    name: hygro_radius
+    id: hygro_radius
+    min_value: 0.01
+    max_value: 0.5
+    step: 0.001
+    unit_of_measurement: "m"
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    name: anemo_radius
+    id: anemo_radius
+    min_value: 0.01
+    max_value: 0.5
+    step: 0.001
+    unit_of_measurement: "m"
+    optimistic: true
+    restore_value: true
+
+uart:
+  id: uart_bus
+  rx_pin: D2
+  tx_pin: D1
+  baud_rate: 9600
+  rx_buffer_size: 1024
+  debug:
+    direction: BOTH
+    dummy_receiver: true
+    after:
+      delimiter: ";"
+    sequence:
+      - lambda: |-
+          // UARTDebug::log_string(direction, bytes);
+          std::string str(bytes.begin(), bytes.end());
+          char device_name[16];
+          float uptime = 0.0;
+          float temp = 0.0;
+          float hum = 0.0;
+          float press = 0.0;
+          float rain_cpm = 0.0;
+          float wind_rpm = 0.0;
+          int wind_dir = 0;
+          float batt_volt = 0.0;
+          int matches = sscanf(str.c_str(), "%15[^:]:%f!%f!%f!%f!%f!%f!%d!%f;", device_name, &uptime, &temp, &hum, &press, &rain_cpm, &wind_rpm, &wind_dir, &batt_volt);
+          // ESP_LOGD("HC12", "device_name=%s uptime=%f temp=%f hum=%f press=%f rain_cpm=%f wind_rpm=%f wind_dir=%d batt_volt=%f", device_name, uptime, temp, hum, press, rain_cpm, wind_rpm, wind_dir, batt_volt);
+          if (matches != 9) {
+            ESP_LOGE("HC12", "Unknown format: %s", str.c_str());
+            return;
+          }
+          if (strcmp(device_name, "station") != 0) {
+            ESP_LOGE("HC12", "Unknown device %s", device_name);
+            return;
+          }
+          
+          float rain_v = id(hygro_volume).state;
+          float rain_r = id(hygro_radius).state;
+          float rain_a = 3.14159 * rain_r * rain_r;
+          float wind_spd_circumference = 2 * 3.14159 * id(anemo_radius).state;
+          
+          id(station_uptime).publish_state(uptime);
+          id(temperature).publish_state(temp);
+          id(humidity).publish_state(hum);
+          id(pressure).publish_state(press);
+          id(battery_voltage).publish_state(batt_volt);
+          id(rain).publish_state((rain_cpm * rain_v * 60) / rain_a);
+          id(wind_speed).publish_state((wind_rpm * wind_spd_circumference) / (60.0 * 3.6));
+          
+          for (int i=0; i<16; i++) {
+            for (int j=0; j<2; j++) {
+              uint8_t pattern = windDirectionPattern[i].pattern[j];
+              if (wind_dir == pattern) {
+                id(wind_direction_label).publish_state(windDirectionPattern[i].label);
+                id(wind_direction_angle).publish_state(windDirectionPattern[i].angle);
+              }
+            }
+          }
+
+sensor:
+  # Diagnostic
+  - platform: uptime
+    name: base_uptime
+    id: base_uptime
+    update_interval: 1min
+    entity_category: "diagnostic"
+    accuracy_decimals: 0
+
+  - platform: wifi_signal # Reports the WiFi signal strength/RSSI in dB
+    name: base_wifi_db
+    id: base_wifi_db
+    update_interval: 1min
+    entity_category: "diagnostic"
+
+  - platform: copy # Reports the WiFi signal strength in %
+    name: base_wifi_pct
+    id: base_wifi_pct
+    source_id: base_wifi_db
+    filters:
+      - lambda: return min(max(2 * (x + 100.0), 0.0), 100.0);
+    unit_of_measurement: "%"
+    entity_category: "diagnostic"
+    device_class: ""
+
+  # Weather Station (remote device over HC12 radio)
+  - platform: template
+    name: station_uptime
+    id: station_uptime
+    unit_of_measurement: "s"
+    device_class: "duration"
+    state_class: "measurement"
+    entity_category: "diagnostic"
+    accuracy_decimals: 0
+
+  - platform: template
+    name: temperature
+    id: temperature
+    unit_of_measurement: "°C"
+    device_class: "temperature"
+    state_class: "measurement"
+    accuracy_decimals: 2
+
+  - platform: template
+    name: humidity
+    id: humidity
+    unit_of_measurement: "%"
+    device_class: "humidity"
+    state_class: "measurement"
+    accuracy_decimals: 2
+
+  - platform: template
+    name: pressure
+    id: pressure
+    unit_of_measurement: "hPa"
+    device_class: "pressure"
+    state_class: "measurement"
+    accuracy_decimals: 2
+
+  - platform: template
+    name: rain
+    id: rain
+    unit_of_measurement: "mm/h"
+    device_class: "precipitation_intensity"
+    state_class: "measurement"
+    accuracy_decimals: 2
+
+  - platform: template
+    name: wind_speed
+    id: wind_speed
+    unit_of_measurement: "km/h"
+    device_class: "wind_speed"
+    state_class: "measurement"
+    accuracy_decimals: 2
+
+  - platform: template
+    name: wind_direction
+    id: wind_direction_angle
+    unit_of_measurement: "°"
+    device_class: "wind_direction"
+    state_class: "measurement_angle"
+    accuracy_decimals: 1
+
+  - platform: template
+    name: battery_voltage
+    id: battery_voltage
+    unit_of_measurement: "V"
+    device_class: "voltage"
+    state_class: "measurement"
+    accuracy_decimals: 2
+
+text_sensor:
+  - platform: template
+    name: wind_direction
+    id: wind_direction_label

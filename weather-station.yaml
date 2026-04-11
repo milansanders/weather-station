@@ -1,0 +1,187 @@
+esphome:
+  name: weather-station
+  friendly_name: Weather Station
+
+esp8266:
+  board: d1_mini
+
+logger:
+  baud_rate: 0
+
+uart:
+  id: uart_bus
+  rx_pin: RX
+  tx_pin: TX
+  baud_rate: 9600
+  rx_buffer_size: 1024
+
+i2c:
+  sda: D4
+  scl: D3
+  scan: true
+
+sensor:
+  - platform: bme280_i2c
+    temperature:
+      id: bme280_temp
+      oversampling: 1x
+    pressure:
+      id: bme280_press
+      oversampling: 1x
+    humidity:
+      id: bme280_hum
+      oversampling: 1x
+    address: 0x76
+    update_interval: 60s
+  - platform: uptime
+    id: device_uptime
+    type: seconds
+    accuracy_decimals: 0
+  - platform: pulse_counter
+    id: rain_cpm
+    count_mode:
+      rising_edge: DISABLE
+      falling_edge: INCREMENT
+    pin:
+      number: D1
+      inverted: true
+      mode:
+        input: true
+        pullup: true
+  - platform: pulse_counter
+    id: wind_rpm
+    count_mode:
+      rising_edge: DISABLE
+      falling_edge: INCREMENT
+    pin:
+      number: D2
+      inverted: true
+      mode:
+        input: true
+        pullup: true
+  - platform: adc
+    id: battery_voltage
+    pin: A0
+    update_interval: 60s
+    filters:
+      - calibrate_linear:
+          method: least_squares
+          datapoints:
+            # Map 0.0 (from sensor) to 1.0 (true value)
+            - 0.01 -> 0.01
+            - 0.08 -> 0.51
+            - 0.15 -> 1.01
+            - 0.22 -> 1.49
+            - 0.29 -> 2.00
+            - 0.35 -> 2.51
+            - 0.42 -> 3.00
+            - 0.49 -> 3.50
+            - 0.56 -> 4.01
+            - 0.63 -> 4.51
+            - 0.70 -> 5.01
+
+globals:
+  - id: wind_dir
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+
+interval:
+  - interval: 10s
+    then:
+      - lambda: !lambda |-
+          id(wind_dir) = 0;
+          id(mux_enable).turn_on();
+          id(mux_select)->execute(0);
+      - delay: 10ms
+      - lambda: !lambda |-
+          id(mux_read)->execute(0);
+          id(mux_select)->execute(1);
+      - delay: 10ms
+      - lambda: !lambda |-
+          id(mux_read)->execute(1);
+          id(mux_select)->execute(2);
+      - delay: 10ms
+      - lambda: !lambda |-
+          id(mux_read)->execute(2);
+          id(mux_select)->execute(3);
+      - delay: 10ms
+      - lambda: !lambda |-
+          id(mux_read)->execute(3);
+          id(mux_select)->execute(4);
+      - delay: 10ms
+      - lambda: !lambda |-
+          id(mux_read)->execute(4);
+          id(mux_select)->execute(5);
+      - delay: 10ms
+      - lambda: !lambda |-
+          id(mux_read)->execute(5);
+          id(mux_select)->execute(6);
+      - delay: 10ms
+      - lambda: !lambda |-
+          id(mux_read)->execute(6);
+          id(mux_select)->execute(7);
+      - delay: 10ms
+      - lambda: !lambda |-
+          id(mux_read)->execute(7);
+          id(mux_enable).turn_off();
+          id(transmit)->execute("station:" +
+            String(id(device_uptime).state) + "!" +
+            String(id(bme280_temp).state) + "!" +
+            String(id(bme280_hum).state) + "!" +
+            String(id(bme280_press).state) + "!" +
+            String(id(rain_cpm).state) + "!" +
+            String(id(wind_rpm).state) + "!" +
+            String(id(wind_dir)) + "!" +
+            String(id(battery_voltage).state) + ";"
+          );
+
+output:
+  - platform: gpio
+    pin: D5
+    id: s0
+  - platform: gpio
+    pin: D6
+    id: s1
+  - platform: gpio
+    pin: D7
+    id: s2
+  - platform: gpio
+    pin: D0
+    id: mux_enable
+    inverted: true
+
+binary_sensor:
+  - platform: gpio
+    id: z
+    pin:
+      number: D8
+      mode: INPUT_PULLUP
+
+script:
+  - id: transmit
+    parameters:
+      payload: String
+    mode: restart
+    then:
+#      - lambda: !lambda |-
+#          ESP_LOGD("HC12", "%s", payload.c_str());
+      - uart.write:
+          id: uart_bus
+          data: !lambda |-
+            std::string mss = payload.c_str();
+            return std::vector<unsigned char>(mss.begin(), mss.end());
+  - id: mux_select
+    parameters:
+      pin: uint8_t
+    then:
+      - lambda: !lambda |-
+          id(s0).set_state(pin & 0x01);
+          id(s1).set_state((pin >> 1) & 0x01);
+          id(s2).set_state((pin >> 2) & 0x01);
+  - id: mux_read
+    parameters:
+      pin: uint8_t
+    then:
+      - lambda: !lambda |-
+          id(wind_dir) |= ((id(z).state ? 1 : 0) << pin);
