@@ -2,7 +2,7 @@ esphome:
   name: weather-base
   friendly_name: Weather Base
   includes:
-    - weather.h
+    - weather-base.h
 
 esp8266:
   board: d1_mini
@@ -25,9 +25,17 @@ ota:
     password: !secret base_ota_key
 
 wifi:
-  ssid: !secret wifi_ssid
-  password: !secret wifi_password
   min_auth_mode: WPA2
+  ap:
+    ssid: "Weather Base Fallback Hotspot"
+    password: !secret wifi_ap_password
+
+captive_portal:
+
+http_request:
+  useragent: esphome
+  timeout: 10s
+  verify_ssl: false
 
 number:
   - platform: template
@@ -73,7 +81,7 @@ uart:
       delimiter: ";"
     sequence:
       - lambda: |-
-          // UARTDebug::log_string(direction, bytes);
+          UARTDebug::log_string(direction, bytes);
           std::string str(bytes.begin(), bytes.end());
           char device_name[16];
           float uptime = 0.0;
@@ -85,7 +93,7 @@ uart:
           int wind_dir = 0;
           float batt_volt = 0.0;
           int matches = sscanf(str.c_str(), "%15[^:]:%f!%f!%f!%f!%f!%f!%d!%f;", device_name, &uptime, &temp, &hum, &press, &rain_cpm, &wind_rpm, &wind_dir, &batt_volt);
-          // ESP_LOGD("HC12", "device_name=%s uptime=%f temp=%f hum=%f press=%f rain_cpm=%f wind_rpm=%f wind_dir=%d batt_volt=%f", device_name, uptime, temp, hum, press, rain_cpm, wind_rpm, wind_dir, batt_volt);
+          ESP_LOGD("HC12", "device_name=%s uptime=%f temp=%f hum=%f press=%f rain_cpm=%f wind_rpm=%f wind_dir=%c%c%c%c%c%c%c%c batt_volt=%f", device_name, uptime, temp, hum, press, rain_cpm, wind_rpm, BYTE_TO_BINARY(wind_dir), batt_volt);
           if (matches != 9) {
             ESP_LOGE("HC12", "Unknown format: %s", str.c_str());
             return;
@@ -108,15 +116,58 @@ uart:
           id(rain).publish_state((rain_cpm * rain_v * 60) / rain_a);
           id(wind_speed).publish_state((wind_rpm * wind_spd_circumference) / (60.0 * 3.6));
           
-          for (int i=0; i<16; i++) {
-            for (int j=0; j<2; j++) {
-              uint8_t pattern = windDirectionPattern[i].pattern[j];
-              if (wind_dir == pattern) {
-                id(wind_direction_label).publish_state(windDirectionPattern[i].label);
-                id(wind_direction_angle).publish_state(windDirectionPattern[i].angle);
-              }
+          String influx_payload = "weather,device=station ";
+          influx_payload += "uptime=" + String(id(station_uptime).state) +
+          ",battery_voltage=" + String(id(battery_voltage).state);
+          if (!isnan(id(temperature).state)) {
+            influx_payload += ",temperature=" + String(id(temperature).state);
+          }
+          if (!isnan(id(humidity).state)) {
+            influx_payload += ",humidity=" + String(id(humidity).state);
+          }
+          if (!isnan(id(pressure).state)) {
+            influx_payload += ",pressure=" + String(id(pressure).state);
+          }
+          if (!isnan(id(rain).state)) {
+            influx_payload += ",rain=" + String(id(rain).state);
+          }
+          
+          if (!isnan(id(wind_speed).state)) {
+            influx_payload += ",wind_speed=" + String(id(wind_speed).state);
+          }
+          
+          // Bit i sits at angle 45*i degrees: bit0=N, bit1=NW, bit2=W, bit3=SW, bit4=S, bit5=SE, bit6=E, bit7=NE
+          float sum_x = 0, sum_y = 0;
+          int bits_set = 0;
+          for (int i = 0; i < 8; i++) {
+            if (wind_dir & (1 << i)) {
+              float theta = radians(i * 45.0);
+              sum_x += cos(theta);
+              sum_y += sin(theta);
+              bits_set++;
             }
           }
+          if (bits_set > 0) {
+            float angle = degrees(atan2(sum_y, sum_x));
+            if (angle < 0) angle += 360.0;
+            int idx = (int)round(angle / 22.5) % 16;
+            const char* labels[16] = { "N","NNW","NW","WNW","W","WSW","SW","SSW","S","SSE","SE","ESE","E","ENE","NE","NNE" };
+            id(wind_direction_label).publish_state(labels[idx]);
+            id(wind_direction_angle).publish_state(angle);
+            influx_payload += ",wind_direction=" + String(id(wind_direction_angle).state);
+          }
+          
+          id(send_to_influxdb)->execute(influx_payload);
+
+interval:
+  - interval: 60s
+    then:
+      - lambda: |-
+          String influx_payload = "weather,device=base ";
+          influx_payload += "uptime=" + String(id(base_uptime).state) +
+          ",wifi_db=" + String(id(base_wifi_db).state) +
+          ",wifi_pct=" + String(id(base_wifi_pct).state);
+          id(send_to_influxdb)->execute(influx_payload);
 
 sensor:
   # Diagnostic
@@ -213,3 +264,22 @@ text_sensor:
   - platform: template
     name: wind_direction
     id: wind_direction_label
+
+script:
+  - id: send_to_influxdb
+    parameters:
+      payload: String
+    mode: restart
+    then:
+      - lambda: !lambda ESP_LOGD("INFLUX", "%s", payload.c_str());
+      - http_request.post:
+          url: !secret influx_endpoint
+          request_headers:
+            Authorization: !secret influx_auth_header
+            Content-Type: text/plain
+          body: !lambda return payload.c_str();
+          on_response:
+            then:
+              - logger.log:
+                  format: "InfluxDB response: %d"
+                  args: [ response->status_code ]

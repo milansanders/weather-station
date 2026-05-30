@@ -5,6 +5,9 @@ esphome:
 esp8266:
   board: d1_mini
 
+substitutions:
+  poll_interval: 300s
+
 logger:
   baud_rate: 0
 
@@ -32,11 +35,12 @@ sensor:
       id: bme280_hum
       oversampling: 1x
     address: 0x76
-    update_interval: 60s
+    update_interval: ${poll_interval}
   - platform: uptime
     id: device_uptime
     type: seconds
     accuracy_decimals: 0
+    update_interval: ${poll_interval}
   - platform: pulse_counter
     id: rain_cpm
     count_mode:
@@ -48,6 +52,7 @@ sensor:
       mode:
         input: true
         pullup: true
+    update_interval: ${poll_interval}
   - platform: pulse_counter
     id: wind_rpm
     count_mode:
@@ -59,10 +64,11 @@ sensor:
       mode:
         input: true
         pullup: true
+    update_interval: ${poll_interval}
   - platform: adc
     id: battery_voltage
     pin: A0
-    update_interval: 60s
+    update_interval: ${poll_interval}
     filters:
       - calibrate_linear:
           method: least_squares
@@ -87,7 +93,7 @@ globals:
     initial_value: '0'
 
 interval:
-  - interval: 10s
+  - interval: ${poll_interval}
     then:
       - lambda: !lambda |-
           id(wind_dir) = 0;
